@@ -52,8 +52,13 @@ jobs:
           $notes = @(
             "## GitHub 通用多节点加速下载器 $tag"
             ""
+            "### 本版本更新亮点"
+            "- **原生 Win11 WebView2 桌面软件界面**：无边框圆角窗口、浅色/深色主题、实时双曲线速率趋势图（实时速率 + 开始至今累计平均速率）、16 分块并发矩阵、镜像节点测速池与下载历史记录。"
+            "- **v3.1 IDM 动态二分窃取引擎**：32 路独立 HTTP/1.1 TCP 并发 + 零合并直写 + 1 秒级快筛竞速，183 MB 安装包实测均速 17.69 MB/s（峰值 52.89 MB/s）。"
+            "- **Windows 主文件智能优选 & 原生 SHA-256 校验**：跨平台 Release 自动优选 `.exe`/Windows 安装包，支持 GitHub 原生 `asset.digest` 与 `SHA256SUMS.txt`。"
+            ""
             "### 下载说明"
-            '- **GitHub-Fast-Download.exe**（推荐）：Windows 11 / Windows 10 64 位原生独立单文件，无需安装 .NET 或 Python，双击打开粘贴 GitHub 链接即可使用。'
+            '- **GitHub-Fast-Download.exe**（推荐）：Windows 11 / Windows 10 64 位原生独立桌面端单文件（同时兼容命令行参数调用），无需安装 .NET 或 Python，双击即用。'
             '- **GitHub-Fast-Download.cmd**：单文件脚本版（需要本机已安装 Python 3）。'
             '- **SHA256SUMS.txt**：发布文件 SHA256 校验值。'
             ""
