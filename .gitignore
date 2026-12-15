@@ -1,0 +1,17 @@
+# 构建产物与二进制文件（通过 GitHub Releases 分发，不入库）
+*.exe
+*.pdb
+src/bin/
+src/obj/
+src/publish/
+
+# 运行时下载目录与临时分片
+downloads/
+*.part
+
+# IDE 与系统文件
+.vs/
+.vscode/
+*.user
+Thumbs.db
+Desktop.ini
