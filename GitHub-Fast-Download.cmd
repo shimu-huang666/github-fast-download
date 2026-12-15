@@ -374,20 +374,47 @@ def fetch_github_api(api_path: str) -> dict | list | None:
 
 
 def pick_primary_asset(assets: list[dict]) -> dict | None:
-    """从 Release 附件中智能挑选最可能的主安装包（体积最大且非校验/元数据文件）。"""
+    """从 Release 附件中按 Windows x64 优先规则智能挑选主安装包。"""
     if not assets:
         return None
-    skip_ext = (".txt", ".sha256", ".sha512", ".md5", ".sig", ".asc", ".json", ".yml", ".yaml")
+    skip_ext = (".txt", ".sha256", ".sha512", ".md5", ".sig", ".asc", ".json", ".yml", ".yaml", ".blockmap")
     candidates = [
         a for a in assets
         if not a.get("name", "").lower().endswith(skip_ext) and a.get("size", 0) > 0
     ]
     pool = candidates or assets
-    return max(pool, key=lambda a: a.get("size", 0))
+    non_win = ("macos", "darwin", "osx", "linux", ".dmg", ".pkg", ".appimage", ".deb", ".rpm", ".apk", "freebsd", "musl")
+
+    def score(a: dict) -> tuple[int, int]:
+        n = a.get("name", "").lower()
+        s = 0
+        if any(t in n for t in non_win):
+            s -= 100
+        if n.endswith((".exe", ".msi")):
+            s += 50
+        if any(t in n for t in ("win", "setup", "installer")):
+            s += 30
+        if any(t in n for t in ("x64", "amd64", "win64", "x86_64")):
+            s += 15
+        if any(t in n for t in ("arm64", "aarch64")):
+            s -= 8
+        if n.endswith((".zip", ".7z")):
+            s += 10
+        return (s, a.get("size", 0))
+
+    return max(pool, key=score)
 
 
 def fetch_release_sha256_map(assets: list[dict], mirrors: list[str]) -> dict[str, str]:
-    """若 Release 含有 SHA256SUMS.txt 等校验文件，解析返回 {filename_lower: sha256_hex}。"""
+    """优先读取 GitHub Release API 原生 asset.digest，其次解析 SHA256SUMS.txt。"""
+    mapping: dict[str, str] = {}
+    for a in assets:
+        dg = a.get("digest") or ""
+        if isinstance(dg, str) and dg.lower().startswith("sha256:") and len(dg) == 71:
+            mapping[a.get("name", "").lower()] = dg[7:].lower()
+    if mapping:
+        return mapping
+
     checksum_assets = [
         a for a in assets
         if re.search(r"sha256", a.get("name", ""), re.IGNORECASE)
@@ -491,6 +518,7 @@ class KeepAliveSession:
                 "User-Agent": USER_AGENT,
                 "Connection": "keep-alive",
                 "Accept": "*/*",
+                "Accept-Encoding": "identity",
             }
             if extra_headers:
                 headers.update(extra_headers)
@@ -544,138 +572,136 @@ def parse_total_size(status: int, headers) -> tuple[int, bool]:
     return -1, False
 
 
+SPEED_CACHE_FILE = Path(tempfile.gettempdir()) / "gh_fast_dl_speed_cache.json"
+
+
+def _load_speed_cache() -> dict[str, float]:
+    if not SPEED_CACHE_FILE.exists():
+        return {}
+    try:
+        data = json.loads(SPEED_CACHE_FILE.read_text(encoding="utf-8"))
+        if time.time() - data.get("ts", 0) < 15 * 60:
+            return {k: float(v) for k, v in data.get("speeds", {}).items() if v > 0}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_speed_cache(measured: list[dict]) -> None:
+    try:
+        speeds = {m["mirror"]: m["speed"] for m in measured[:16] if m.get("mirror") and m.get("speed", 0) > 0}
+        SPEED_CACHE_FILE.write_text(json.dumps({"ts": time.time(), "speeds": speeds}), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def probe_mirrors_for_file(
     target_url: str, mirrors: list[str], use_mirrors: bool = True
 ) -> tuple[list[dict], int, bool]:
-    """
-    两阶段精准测速:
-      1) 并发 64 KB 轻探活，快速淘汰失效/错误页/高延迟节点，识别文件总大小与 Range 支持
-      2) 对前 10 个存活节点做低并发(4路) 6 MB 稳态吞吐测速（跳过前 256 KB TCP 慢启动），
-         精准找出 5~15+ MB/s 的真正高速节点。
-    """
-    candidates = (mirrors[:22] + [""]) if use_mirrors else [""]
+    """1 秒级快筛竞速探测：结合近期测速缓存，并发快测前 8 高优镜像 + 直连，达标提前起跑。"""
+    if not use_mirrors:
+        candidates = [""]
+    else:
+        sc = _load_speed_cache()
+        ordered = sorted(mirrors, key=lambda m: sc.get(m, -1.0), reverse=True)
+        candidates = ordered[:8] + [""]
 
-    def quick_alive(mirror: str) -> dict | None:
+    def fast_probe(mirror: str) -> dict | None:
         url = build_proxy_url(mirror, target_url)
-        session = KeepAliveSession(timeout=3.5)
+        session = KeepAliveSession(timeout=2.0)
         t0 = time.perf_counter()
         try:
-            resp = session.request_get(url, {"Range": "bytes=0-65535"})
+            resp = session.request_get(url, {"Range": "bytes=0-2097151"})
             ct = (resp.getheader("Content-Type") or "").lower()
             if resp.status not in (200, 206) or "text/html" in ct:
                 return None
-            total_size, range_ok = parse_total_size(resp.status, resp.headers)
-            got = 0
-            while got < 65536 and (time.perf_counter() - t0) < 2.5:
-                buf = resp.read(65536)
-                if not buf:
+            sz, r_ok = parse_total_size(resp.status, resp.headers)
+            warm = 0
+            tw = time.perf_counter()
+            while warm < 65536 and (time.perf_counter() - tw) < 0.6:
+                b = resp.read(65536)
+                if not b:
                     break
-                got += len(buf)
-            if got < 1024 and (total_size < 0 or total_size >= 1024):
+                warm += len(b)
+            ts = time.perf_counter()
+            got = 0
+            while got < 1536 * 1024 and (time.perf_counter() - ts) < 0.85:
+                b = resp.read(262144)
+                if not b:
+                    break
+                got += len(b)
+            dt = max(time.perf_counter() - ts, 0.01)
+            total_got = warm + got
+            if total_got < 1024 and (sz < 0 or sz >= 1024):
                 return None
-            ttfb = time.perf_counter() - t0
+            spd = (got / dt) if got >= 65536 else (total_got / max(time.perf_counter() - t0, 0.01))
             return {
                 "mirror": mirror,
                 "label": mirror.replace("https://", "") if mirror else "GitHub直连",
-                "ttfb": ttfb,
-                "speed": got / max(ttfb, 0.01),
-                "total_size": total_size,
-                "range_ok": range_ok,
+                "speed": spd,
+                "total_size": sz,
+                "range_ok": r_ok,
             }
         except Exception:
             return None
         finally:
             session.close()
 
-    print(f"[*] 阶段 1/2: 正在对 {len(candidates)} 个节点快速探活...")
-    alive: list[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(candidates))) as pool:
-        for res in pool.map(quick_alive, candidates):
+    t_probe = time.perf_counter()
+    print(f"[*] 正在快筛竞速测速（优先 {len(candidates)} 条高速线路）...")
+    found: list[dict] = []
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(candidates))
+    futs = [pool.submit(fast_probe, c) for c in candidates]
+    try:
+        for fut in concurrent.futures.as_completed(futs, timeout=2.5):
+            res = fut.result()
             if res is not None:
-                alive.append(res)
+                found.append(res)
+                if len(found) >= 4 and (time.perf_counter() - t_probe) >= 1.2:
+                    break
+    except concurrent.futures.TimeoutError:
+        pass
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    if not alive:
+    if use_mirrors and len(found) < 2:
+        sc = _load_speed_cache()
+        ordered = sorted(mirrors, key=lambda m: sc.get(m, -1.0), reverse=True)
+        extra_cands = ordered[8:16]
+        if extra_cands:
+            print(f"[*] 高速线路偏少，扩测 {len(extra_cands)} 个备用节点...")
+            pool2 = concurrent.futures.ThreadPoolExecutor(max_workers=len(extra_cands))
+            futs2 = [pool2.submit(fast_probe, c) for c in extra_cands]
+            try:
+                for fut in concurrent.futures.as_completed(futs2, timeout=2.5):
+                    res = fut.result()
+                    if res is not None:
+                        found.append(res)
+                        if len(found) >= 3:
+                            break
+            except concurrent.futures.TimeoutError:
+                pass
+            finally:
+                pool2.shutdown(wait=False, cancel_futures=True)
+
+    if not found:
         return [], -1, False
 
-    alive.sort(key=lambda item: item["ttfb"])
-
-    # 小文件（< 2 MB）无需进入阶段 2 测速，直接按探活结果下载
-    known_sizes = [h["total_size"] for h in alive if h["total_size"] > 0]
+    found.sort(key=lambda item: item["speed"], reverse=True)
+    _save_speed_cache(found)
+    known_sizes = [h["total_size"] for h in found if h["total_size"] > 0]
     total_size = max(set(known_sizes), key=known_sizes.count) if known_sizes else -1
-    if 0 < total_size < 2 * 1024 * 1024:
-        range_ok = any(h["range_ok"] for h in alive)
-        return alive, total_size, range_ok
-
-    # 阶段 2: 对响应最快的前 10 个节点做低并发稳态吞吐测速（避开互相抢带宽 + 跳过慢启动）
-    top_alive = alive[:10]
-    if "" in candidates and not any(a["mirror"] == "" for a in top_alive):
-        for a in alive:
-            if a["mirror"] == "":
-                top_alive.append(a)
-                break
-
-    def steady_probe(item: dict) -> dict:
-        mirror = item["mirror"]
-        url = build_proxy_url(mirror, target_url)
-        session = KeepAliveSession(timeout=4.0)
-        try:
-            headers = {"Range": "bytes=0-8388607"} if item["range_ok"] else None
-            resp = session.request_get(url, headers)
-            ct = (resp.getheader("Content-Type") or "").lower()
-            if resp.status not in (200, 206) or "text/html" in ct:
-                return item
-
-            sz, r_ok = parse_total_size(resp.status, resp.headers)
-            # 先读 256 KB 预热 TCP 窗口，再测量后续稳态速度（最多 6 MB 或 1.6s）
-            warm = 0
-            tw = time.perf_counter()
-            while warm < 262144 and (time.perf_counter() - tw) < 1.2:
-                buf = resp.read(131072)
-                if not buf:
-                    break
-                warm += len(buf)
-
-            ts = time.perf_counter()
-            got = 0
-            while got < 6 * 1024 * 1024 and (time.perf_counter() - ts) < 1.6:
-                buf = resp.read(262144)
-                if not buf:
-                    break
-                got += len(buf)
-
-            dt = max(time.perf_counter() - ts, 0.01)
-            if got >= 65536:
-                item["speed"] = got / dt
-            if sz > 0:
-                item["total_size"] = sz
-            item["range_ok"] = r_ok
-            return item
-        except Exception:
-            return item
-        finally:
-            session.close()
-
-    print(f"[*] 阶段 2/2: 正在对 {len(top_alive)} 个低延迟节点做稳态测速（约 3 秒）...")
-    measured: list[dict] = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(top_alive))) as pool:
-        for res in pool.map(steady_probe, top_alive):
-            measured.append(res)
-
-    measured.sort(key=lambda item: item["speed"], reverse=True)
-    known_sizes = [h["total_size"] for h in measured if h["total_size"] > 0]
-    total_size = max(set(known_sizes), key=known_sizes.count) if known_sizes else -1
-    range_ok = any(h["range_ok"] for h in measured) and total_size > 0
-    return measured, total_size, range_ok
+    range_ok = any(h["range_ok"] for h in found) and total_size > 0
+    print(
+        f"[+] 线路测速完成 ({time.perf_counter() - t_probe:.2f}s) | "
+        f"可用节点 {len(found)} 个 | 领跑: {found[0]['label']} ({fmt_speed(found[0]['speed'])})"
+    )
+    return found, total_size, range_ok
 
 
 # =============================================================================
 # 多节点并发分块引擎（Keep-Alive + 动态窃取 + 尾部对冲）
 # =============================================================================
-
-PENDING = 0
-IN_FLIGHT = 1
-DONE = 2
-
 
 def download_multi_mirror(
     target_url: str,
@@ -692,207 +718,260 @@ def download_multi_mirror(
     if not range_nodes:
         range_nodes = healthy_nodes[:1]
 
-    # 严格筛选高速梯队：避免慢速节点拖累 5~15 MB/s 的领跑节点
+    # 严格筛选前 4 个高速镜像，避免慢节点拖垮末尾收尾速度
     top_speed = range_nodes[0]["speed"]
-    min_ratio = 0.25 if top_speed >= 3 * 1024 * 1024 else 0.18
-    max_mirrors = 6 if top_speed >= 3 * 1024 * 1024 else 10
     selected = [
-        n for n in range_nodes[:max_mirrors]
-        if n["speed"] >= max(top_speed * min_ratio, 300 * 1024)
+        n for n in range_nodes[:4]
+        if n["speed"] >= max(top_speed * 0.25, 300 * 1024)
     ]
     if not selected:
-        selected = range_nodes[:3]
+        selected = range_nodes[:2]
 
-    # 大分块策略：减少代理 TTFB 往返次数，让 TCP 拥塞窗口充分拉满到 10+ MB/s
-    if total_size >= 100 * 1024 * 1024:
-        chunk_size = 12 * 1024 * 1024
-    elif total_size >= 32 * 1024 * 1024:
-        chunk_size = 6 * 1024 * 1024
-    elif total_size >= 8 * 1024 * 1024:
-        chunk_size = 3 * 1024 * 1024
+    if len(selected) >= 2 and selected[0]["speed"] >= 8 * 1024 * 1024 and selected[0]["speed"] >= selected[1]["speed"] * 2.5:
+        selected = [selected[0]]
+
+    if total_size >= 80 * 1024 * 1024:
+        worker_count = 24 if len(selected) >= 3 else 16
+    elif total_size >= 16 * 1024 * 1024:
+        worker_count = 16
+    elif total_size >= 6 * 1024 * 1024:
+        worker_count = 10
     else:
-        chunk_size = 1 * 1024 * 1024
+        worker_count = 4
+    worker_count = min(worker_count, max(1, total_size // (512 * 1024)))
 
-    chunks: list[tuple[int, int]] = []
-    offset = 0
-    while offset < total_size:
-        end = min(offset + chunk_size - 1, total_size - 1)
-        chunks.append((offset, end))
-        offset = end + 1
-    n_chunks = len(chunks)
-
-    # 精简高效并发连接：防止过多握手造成拥塞，同时聚合多个高速节点带宽
-    worker_specs: list[tuple[dict, bool]] = []
+    # 按速度加权交错分配各节点独立 TCP 连接
+    worker_mirrors: list[dict] = []
     if len(selected) == 1:
-        conns = 4 if top_speed >= 4 * 1024 * 1024 else 6
-        for _ in range(min(conns, n_chunks)):
-            worker_specs.append((selected[0], True))
+        worker_mirrors = [selected[0]] * worker_count
     else:
-        max_total_workers = 10 if top_speed >= 3 * 1024 * 1024 else 14
-        for idx, node in enumerate(selected):
-            conns = 2 if idx < 4 else 1
-            for _ in range(conns):
-                worker_specs.append((node, idx < 3))
-        worker_specs = worker_specs[: min(max_total_workers, n_chunks)]
+        sum_spd = sum(max(n["speed"], 1.0) for n in selected)
+        min_cap = (worker_count + len(selected) - 1) // len(selected)
+        cap = max(min_cap, 6, int((worker_count * 0.45) + 0.99))
+        counts = [max(2, min(cap, round(worker_count * (n["speed"] / sum_spd)))) for n in selected]
+        cur_i = 0
+        while sum(counts) < worker_count:
+            if counts[cur_i] < cap:
+                counts[cur_i] += 1
+            cur_i = (cur_i + 1) % len(selected)
+        while sum(counts) > worker_count:
+            mx = counts.index(max(counts))
+            if counts[mx] > 1:
+                counts[mx] -= 1
+            else:
+                break
+        while len(worker_mirrors) < worker_count:
+            for idx, node in enumerate(selected):
+                if counts[idx] > 0 and len(worker_mirrors) < worker_count:
+                    worker_mirrors.append(node)
+                    counts[idx] -= 1
 
-    top_summary = ", ".join(
-        f"{n['label']}({fmt_speed(n['speed'])})" for n in selected[:4]
-    )
-    print(f"[+] 文件大小: {fmt_size(total_size)} | 分块: {n_chunks} x {fmt_size(chunk_size)}")
-    print(f"[+] 启用 {len(selected)} 个镜像共 {len(worker_specs)} 并发连接 | 领跑节点: {top_summary}")
+    base_seg = total_size // worker_count
+    segments: list[dict] = []
+    for i in range(worker_count):
+        s = i * base_seg
+        e = total_size - 1 if i == worker_count - 1 else (s + base_seg - 1)
+        segments.append({"start": s, "cur": s, "end": e, "active": False, "done": False, "ts": 0.0, "abort": threading.Event()})
+
+    top_summary = ", ".join(f"{n['label']}({fmt_speed(n['speed'])})" for n in selected[:4])
+    print(f"[+] 文件大小: {fmt_size(total_size)} | 初始连续分段: {worker_count} x {fmt_size(base_seg)} (IDM动态二分窃取)")
+    print(f"[+] 启用 {len(selected)} 个镜像共 {worker_count} 条独立 HTTP/1.1 TCP | 领跑: {top_summary}")
 
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_name(dest_path.name + ".part")
+    with part_path.open("wb") as fh_init:
+        fh_init.truncate(total_size)
 
-    # 预先创建占位文件
-    with part_path.open("wb") as fh:
-        fh.truncate(total_size)
-
-    state = [PENDING] * n_chunks
-    inflight_since = [0.0] * n_chunks
-    done_chunks = [0]
+    seg_lock = threading.Lock()
+    file_lock = threading.Lock()
     written_bytes = [0]
-    net_bytes = [0]
     active_workers = [0]
     stop_event = threading.Event()
-    state_lock = threading.Lock()
-    file_lock = threading.Lock()
     node_contrib: dict[str, int] = {n["label"]: 0 for n in selected}
-
     fh = part_path.open("r+b")
+    t0 = time.perf_counter()
 
-    def pick_chunk(allow_hedge: bool) -> int:
+    def all_done_locked() -> bool:
+        return all(s["done"] or s["cur"] > s["end"] for s in segments)
+
+    def acquire_seg(w_idx: int, node_box: list[dict]) -> dict | None:
         now = time.perf_counter()
-        with state_lock:
-            for i in range(n_chunks):
-                if state[i] == PENDING:
-                    state[i] = IN_FLIGHT
-                    inflight_since[i] = now
-                    return i
-            # 尾部对冲：没有未开始分块时，让空闲的高速节点抢跑最久未完成的分块
-            if allow_hedge:
-                oldest_idx = -1
-                oldest_age = 2.5  # 超过 2.5s 仍未完成的尾部块才触发对冲
-                for i in range(n_chunks):
-                    if state[i] == IN_FLIGHT:
-                        age = now - inflight_since[i]
-                        if age > oldest_age:
-                            oldest_age = age
-                            oldest_idx = i
-                if oldest_idx >= 0:
-                    inflight_since[oldest_idx] = now
-                    return oldest_idx
-        return -1
+        with seg_lock:
+            if all_done_locked():
+                return None
+            if 0 <= w_idx < len(segments) and not segments[w_idx]["active"] and not segments[w_idx]["done"]:
+                seg = segments[w_idx]
+                seg["active"] = True
+                seg["ts"] = now
+                return seg
+            for seg in segments:
+                if not seg["active"] and not seg["done"] and seg["cur"] <= seg["end"]:
+                    seg["active"] = True
+                    seg["ts"] = now
+                    return seg
+            # IDM 动态二分窃取剩余最大分段（零重复流量）
+            largest = None
+            max_rem = 512 * 1024 - 1
+            for seg in segments:
+                if not seg["done"]:
+                    rem = seg["end"] - seg["cur"] + 1
+                    if rem > max_rem:
+                        max_rem = rem
+                        largest = seg
+            if largest is not None:
+                rem = largest["end"] - largest["cur"] + 1
+                mid = largest["cur"] + (rem // 2)
+                old_end = largest["end"]
+                largest["end"] = mid - 1
+                stolen = {"start": mid, "cur": mid, "end": old_end, "active": True, "done": False, "ts": now, "abort": threading.Event()}
+                segments.append(stolen)
+                return stolen
+            # 极端滞后尾块接管（仅当超过 3.5s 无进度时接管，避免误杀仍在 TTFB 握手的新连接）
+            stalled = None
+            max_age = 3.5
+            if len(segments) < worker_count * 4:
+                for seg in segments:
+                    if not seg["done"] and seg["active"] and seg["cur"] <= seg["end"]:
+                        age = now - seg["ts"]
+                        if age > max_age:
+                            max_age = age
+                            stalled = seg
+            if stalled is not None:
+                resume_from = stalled["cur"]
+                old_end = stalled["end"]
+                stalled["end"] = resume_from - 1
+                stalled["done"] = True
+                stalled["abort"].set()
+                takeover = {"start": resume_from, "cur": resume_from, "end": old_end, "active": True, "done": False, "ts": now, "abort": threading.Event()}
+                segments.append(takeover)
+                node_box[0] = selected[0]
+                return takeover
+        return None
 
-    def worker(node: dict, is_fast: bool) -> None:
-        mirror = node["mirror"]
-        label = node["label"]
-        url = build_proxy_url(mirror, target_url)
-        session = KeepAliveSession(timeout=8.0)
-        consecutive_fails = 0
-
-        with state_lock:
+    def worker(w_idx: int, initial_node: dict) -> None:
+        node_box = [initial_node]
+        session = KeepAliveSession(timeout=5.0)
+        fails = 0
+        first = True
+        with seg_lock:
             active_workers[0] += 1
-
         try:
             while not stop_event.is_set():
-                with state_lock:
-                    if done_chunks[0] >= n_chunks:
-                        return
-                idx = pick_chunk(allow_hedge=is_fast)
-                if idx < 0:
-                    time.sleep(0.08)
+                seg = acquire_seg(w_idx if first else -1, node_box)
+                first = False
+                if seg is None:
+                    with seg_lock:
+                        if all_done_locked():
+                            stop_event.set()
+                            return
+                    time.sleep(0.05)
                     continue
-
-                start, end = chunks[idx]
-                expected_len = end - start + 1
-
+                cur_node = node_box[0]
+                url = build_proxy_url(cur_node["mirror"], target_url)
+                with seg_lock:
+                    req_s, req_e = seg["cur"], seg["end"]
+                if req_s > req_e:
+                    with seg_lock:
+                        seg["done"] = True
+                        seg["active"] = False
+                    continue
                 try:
-                    resp = session.request_get(url, {"Range": f"bytes={start}-{end}"})
+                    resp = session.request_get(url, {"Range": f"bytes={req_s}-{req_e}"})
                     ct = (resp.getheader("Content-Type") or "").lower()
                     if resp.status != 206 or "text/html" in ct:
                         session.close()
-                        raise ValueError(f"异常响应 HTTP {resp.status}")
-
-                    buf_parts: list[bytes] = []
-                    got = 0
-                    aborted_by_hedge = False
-                    while got < expected_len:
-                        if stop_event.is_set() or state[idx] == DONE:
-                            aborted_by_hedge = True
-                            session.close()
+                        raise ValueError(f"HTTP {resp.status}")
+                    pos = req_s
+                    seg_got = 0
+                    seg_t0 = time.perf_counter()
+                    while not stop_event.is_set() and not seg["abort"].is_set():
+                        with seg_lock:
+                            t_end = seg["end"]
+                        if pos > t_end:
                             break
-                        piece = resp.read(min(262144, expected_len - got))
+                        piece = resp.read(min(262144, t_end - pos + 1))
                         if not piece:
                             break
-                        buf_parts.append(piece)
-                        got += len(piece)
-                        with state_lock:
-                            net_bytes[0] += len(piece)
-
-                    if aborted_by_hedge:
-                        continue
-
-                    if got != expected_len:
-                        session.close()
-                        raise IOError(f"分块不完整 {got}/{expected_len}")
-
-                    payload = b"".join(buf_parts)
-                    with file_lock:
-                        with state_lock:
-                            already_done = state[idx] == DONE
-                        if not already_done and not stop_event.is_set() and not fh.closed:
-                            fh.seek(start)
-                            fh.write(payload)
-                            with state_lock:
-                                state[idx] = DONE
-                                done_chunks[0] += 1
-                                written_bytes[0] += expected_len
-                                node_contrib[label] = node_contrib.get(label, 0) + expected_len
-
-                    consecutive_fails = 0
+                        with seg_lock:
+                            allowed = seg["end"] - pos + 1
+                            wlen = min(len(piece), max(0, allowed))
+                            if wlen > 0:
+                                seg["cur"] = pos + wlen
+                                seg["ts"] = time.perf_counter()
+                        if wlen <= 0:
+                            break
+                        with file_lock:
+                            if not fh.closed:
+                                fh.seek(pos)
+                                fh.write(piece[:wlen])
+                        pos += wlen
+                        seg_got += wlen
+                        with seg_lock:
+                            written_bytes[0] += wlen
+                            node_contrib[cur_node["label"]] = node_contrib.get(cur_node["label"], 0) + wlen
+                            if seg["cur"] > seg["end"]:
+                                seg["done"] = True
+                                seg["active"] = False
+                                session.close()
+                                break
+                        if top_speed >= 2 * 1024 * 1024 and (time.perf_counter() - seg_t0) > 3.0 and (seg_got / (time.perf_counter() - seg_t0)) < 120 * 1024:
+                            session.close()
+                            raise TimeoutError("slow stream")
+                    with seg_lock:
+                        completed = seg["cur"] > seg["end"]
+                        if completed:
+                            seg["done"] = True
+                        seg["active"] = False
+                        if all_done_locked():
+                            stop_event.set()
+                    if not completed and not seg["abort"].is_set() and not stop_event.is_set():
+                        raise IOError("short stream")
+                    fails = 0
                 except Exception:
                     session.close()
-                    with state_lock:
-                        if state[idx] == IN_FLIGHT:
-                            state[idx] = PENDING
-                    consecutive_fails += 1
-                    if consecutive_fails >= 3:
+                    with seg_lock:
+                        if not seg["done"]:
+                            seg["active"] = False
+                    if seg["abort"].is_set():
+                        continue
+                    fails += 1
+                    if len(selected) > 1:
+                        cur_idx = selected.index(cur_node) if cur_node in selected else 0
+                        node_box[0] = selected[(cur_idx + 1) % len(selected)]
+                    if fails >= 5:
                         return
-                    time.sleep(0.2)
+                    time.sleep(0.12)
         finally:
             session.close()
-            with state_lock:
+            with seg_lock:
                 active_workers[0] -= 1
 
-    t0 = time.perf_counter()
     threads = [
-        threading.Thread(target=worker, args=(node, is_fast), daemon=True)
-        for node, is_fast in worker_specs
+        threading.Thread(target=worker, args=(i, worker_mirrors[i]), daemon=True)
+        for i in range(worker_count)
     ]
     for t in threads:
         t.start()
 
     last_t = t0
-    last_net = 0
+    last_w = 0
+    peak_speed = 0.0
     try:
         while any(t.is_alive() for t in threads):
-            time.sleep(0.4)
+            time.sleep(0.3)
             now = time.perf_counter()
-            with state_lock:
-                done_b = written_bytes[0]
-                cur_net = net_bytes[0]
+            with seg_lock:
+                cur_w = written_bytes[0]
                 alive = active_workers[0]
-                finished = done_chunks[0] >= n_chunks
-
+                finished = cur_w >= total_size
             dt_step = max(now - last_t, 0.01)
-            inst_speed = max(cur_net - last_net, 0) / dt_step
-            # 结合实时接收字节，避免首个大分块尚未落盘前长时间显示 0.0%
-            shown_b = total_size if finished else max(done_b, min(cur_net, total_size - 1))
+            inst_speed = max(cur_w - last_w, 0) / dt_step
+            if inst_speed > peak_speed:
+                peak_speed = inst_speed
+            shown_b = min(cur_w, total_size)
             avg_speed = shown_b / max(now - t0, 0.01)
             pct = (shown_b / total_size) * 100.0
             eta = (total_size - shown_b) / avg_speed if avg_speed > 1 else -1
-
             bar_len = 18
             filled = int(bar_len * shown_b / total_size)
             bar = "█" * filled + "░" * (bar_len - filled)
@@ -901,7 +980,7 @@ def download_multi_mirror(
                 f"{fmt_speed(inst_speed)} (均{fmt_speed(avg_speed)}) | {alive:2d}T | {fmt_eta(eta)}"
             )
             last_t = now
-            last_net = cur_net
+            last_w = cur_w
             if finished:
                 break
     except KeyboardInterrupt:
@@ -917,25 +996,25 @@ def download_multi_mirror(
                 fh.close()
 
     elapsed = max(time.perf_counter() - t0, 0.01)
-    all_done = all(s == DONE for s in state) and part_path.stat().st_size == total_size
+    with seg_lock:
+        all_done = all_done_locked() and written_bytes[0] == total_size
+    all_done = all_done and part_path.exists() and part_path.stat().st_size == total_size
 
     if not all_done:
-        print(f"\n[!] 多节点分块未完全完成 ({done_chunks[0]}/{n_chunks})，保留临时文件或回退流式下载。")
+        print(f"\n[!] 多节点分段未完全完成 ({fmt_size(written_bytes[0])}/{fmt_size(total_size)})。")
         return False, written_bytes[0] / elapsed
 
-    # 原子替换最终目标文件
     if dest_path.exists():
         dest_path.unlink()
     part_path.replace(dest_path)
 
     avg_speed = total_size / elapsed
     safe_print_line(
-        f"[{'█' * 22}] 100.0% | {fmt_size(total_size)}/{fmt_size(total_size)} | "
-        f"耗时 {elapsed:.2f}s | 平均速度 {fmt_speed(avg_speed)}"
+        f"[{'█' * 18}] 100.0% | {fmt_size(total_size)}/{fmt_size(total_size)} | "
+        f"耗时 {elapsed:.2f}s | 均速 {fmt_speed(avg_speed)} | 峰值 {fmt_speed(peak_speed)}"
     )
     print()
 
-    # 打印主要贡献节点，方便了解速度来源
     top_contrib = sorted(
         [(k, v) for k, v in node_contrib.items() if v > 0],
         key=lambda x: x[1],
@@ -978,7 +1057,9 @@ def download_stream(
                 continue
 
             cl = resp.getheader("Content-Length")
-            known_total = int(cl) if (cl and cl.isdigit()) else total_size
+            has_ce = bool(resp.getheader("Content-Encoding"))
+            resp_len = int(cl) if (cl and cl.isdigit()) else -1
+            known_total = resp_len if resp_len > 0 else total_size
 
             with part_path.open("wb") as fh:
                 while True:
@@ -1005,8 +1086,8 @@ def download_stream(
                         last_t = now
                         last_got = got
 
-            if known_total > 0 and got != known_total:
-                print(f"\n[!] 流提前中断 ({got}/{known_total})，自动切换下一节点...")
+            if not has_ce and resp_len > 0 and got < resp_len:
+                print(f"\n[!] 流提前中断 ({got}/{resp_len})，自动切换下一节点...")
                 continue
 
             if dest_path.exists():
