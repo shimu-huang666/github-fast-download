@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -6,9 +7,29 @@ namespace GitHubFastDownload;
 
 internal static class Program
 {
+    private const int AttachParentProcess = -1;
     private static CancellationTokenSource? _activeTaskCts;
 
-    private static async Task<int> Main(string[] args)
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(int dwProcessId);
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        // 双击无参启动 -> 进入 Win11 WebView2 原生桌面软件界面（零控制台弹窗）
+        if (args.Length == 0)
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new DesktopWindow());
+            return 0;
+        }
+
+        // 带命令行参数启动 -> 附着父终端以支持脚本化 CLI 与自动化验证
+        try { _ = AttachConsole(AttachParentProcess); } catch { }
+        return RunCliAsync(args).GetAwaiter().GetResult();
+    }
+
+    private static async Task<int> RunCliAsync(string[] args)
     {
         try
         {
@@ -28,7 +49,6 @@ internal static class Program
             }
         };
 
-        // 命令行参数解析（兼容双击无参启动与脚本化 CLI 调用）
         string? cliUrl = null;
         string? cliMode = null;
         string outDir = Path.Combine(AppContext.BaseDirectory, "downloads");
@@ -73,73 +93,7 @@ internal static class Program
             return 0;
         }
 
-        // 双击交互模式：粘贴链接即可循环下载
-        PrintBanner(outDir, mirrors.Count);
-        while (true)
-        {
-            Console.Write("\n请粘贴 GitHub 链接 (直接回车或输入 q 退出): ");
-            string? raw = Console.ReadLine();
-            if (raw is null) break;
-
-            raw = raw.Trim();
-            if (string.IsNullOrEmpty(raw) ||
-                raw.Equals("q", StringComparison.OrdinalIgnoreCase) ||
-                raw.Equals("quit", StringComparison.OrdinalIgnoreCase) ||
-                raw.Equals("exit", StringComparison.OrdinalIgnoreCase))
-            {
-                break;
-            }
-
-            if (raw.Equals("open", StringComparison.OrdinalIgnoreCase))
-            {
-                Directory.CreateDirectory(outDir);
-                try
-                {
-                    Process.Start(new ProcessStartInfo("explorer.exe", outDir) { UseShellExecute = true });
-                }
-                catch { }
-                Console.WriteLine($"[+] 已打开目录: {outDir}");
-                continue;
-            }
-
-            if (raw.Equals("refresh", StringComparison.OrdinalIgnoreCase))
-            {
-                mirrors = await MirrorPool.LoadAsync(http, forceRefresh: true);
-                Console.WriteLine($"[+] 节点池已刷新，当前共 {mirrors.Count} 个节点。");
-                continue;
-            }
-
-            if (raw.StartsWith("dir ", StringComparison.OrdinalIgnoreCase))
-            {
-                string np = raw[4..].Trim().Trim('"', '\'');
-                if (!string.IsNullOrWhiteSpace(np))
-                {
-                    outDir = Path.GetFullPath(np);
-                    Console.WriteLine($"[+] 保存目录已切换为: {outDir}");
-                }
-                continue;
-            }
-
-            using var cts = new CancellationTokenSource();
-            _activeTaskCts = cts;
-            try
-            {
-                await HandleUrlAsync(http, raw, outDir, mirrors, null, cts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                Console.WriteLine("\n[!] 当前任务已取消。");
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"\n[错误] {ex.Message}");
-            }
-            finally
-            {
-                _activeTaskCts = null;
-            }
-        }
-
+        PrintHelp();
         return 0;
     }
 
@@ -204,7 +158,6 @@ internal static class Program
         if (!string.IsNullOrEmpty(desc))
             Console.WriteLine($"[+] 简介: {desc}");
 
-        // CLI 非交互模式
         if (!string.IsNullOrEmpty(cliMode))
         {
             if (cliMode == "release" && latestRel is not null)
@@ -219,11 +172,11 @@ internal static class Program
             }
             else if (cliMode == "clone")
             {
-                await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
+                _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
             }
             else if (cliMode == "clone-full")
             {
-                await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
+                _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
             }
             else
             {
@@ -232,7 +185,6 @@ internal static class Program
             return;
         }
 
-        // 显式 .git 链接优先克隆菜单
         if (info.ExplicitGit)
         {
             Console.WriteLine("\n请选择操作 (直接回车默认 [1]):");
@@ -244,9 +196,9 @@ internal static class Program
             if (string.IsNullOrEmpty(choice)) choice = "1";
 
             if (choice == "1")
-                await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
+                _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
             else if (choice == "2")
-                await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
+                _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
             else if (choice == "3")
             {
                 string zipUrl = $"https://github.com/{owner}/{repo}/archive/refs/heads/{defaultBranch}.zip";
@@ -256,7 +208,6 @@ internal static class Program
             return;
         }
 
-        // 仓库主页智能菜单
         if (primaryAsset is not null && latestRel is not null)
         {
             Console.WriteLine($"[+] 检测到最新 Release: {latestRel.TagName} (共 {latestRel.Assets.Count} 个附件)");
@@ -284,10 +235,10 @@ internal static class Program
                         http, zipUrl, Path.Combine(outDir, $"{repo}-{defaultBranch}.zip"), mirrors, true, null, ct);
                     break;
                 case "4":
-                    await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
+                    _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
                     break;
                 case "5":
-                    await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
+                    _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
                     break;
                 default:
                     Console.WriteLine("[!] 无效选项。");
@@ -312,10 +263,10 @@ internal static class Program
                         http, zipUrl, Path.Combine(outDir, $"{repo}-{defaultBranch}.zip"), mirrors, true, null, ct);
                     break;
                 case "2":
-                    await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
+                    _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: true, defaultBranch, ct);
                     break;
                 case "3":
-                    await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
+                    _ = await DownloadEngine.RunGitCloneAsync(http, owner, repo, outDir, mirrors, shallow: false, defaultBranch, ct);
                     break;
                 default:
                     Console.WriteLine("[!] 无效选项。");
@@ -403,6 +354,6 @@ internal static class Program
     {
         Console.WriteLine($"{ConsoleFmt.AppTitle}");
         Console.WriteLine("用法: GitHub-Fast-Download.exe [GitHub链接] [-o 保存目录] [--mode release|zip|clone|clone-full] [--refresh]");
-        Console.WriteLine("不带参数直接双击运行即可进入交互粘贴模式。");
+        Console.WriteLine("不带参数直接双击运行即可启动 Win11 桌面软件界面。");
     }
 }

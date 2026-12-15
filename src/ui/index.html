@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitHub Fast Download</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-window" id="appWindow">
+    <!-- 顶部原生风格标题栏 -->
+    <header class="titlebar" id="titlebar">
+      <div class="titlebar-brand">
+        <span class="app-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3v12m0 0l-4.5-4.5M12 15l4.5-4.5M4 19h16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="app-name">GitHub Fast Download</span>
+        <span class="version-tag">v1.1</span>
+        <span class="preview-pill" id="previewPill" hidden>前端交互预览</span>
+      </div>
+
+      <div class="titlebar-actions">
+        <button class="icon-btn" id="btnTheme" title="切换浅色/深色外观" aria-label="切换浅色或深色外观">
+          <svg class="ico-sun" width="15" height="15" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.9"/>
+            <path d="M12 2v2.5M12 19.5V22M4.93 4.93l1.77 1.77M17.3 17.3l1.77 1.77M2 12h2.5M19.5 12H22M4.93 19.07l1.77-1.77M17.3 6.7l1.77-1.77" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+          </svg>
+          <svg class="ico-moon" width="15" height="15" viewBox="0 0 24 24" fill="none">
+            <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>
+          </svg>
+        </button>
+
+        <div class="win-controls" id="winControls">
+          <button class="win-btn" id="btnWinMin" title="最小化" aria-label="最小化">
+            <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1 5h8" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn" id="btnWinMax" title="最大化" aria-label="最大化">
+            <svg width="10" height="10" viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn win-close" id="btnWinClose" title="关闭" aria-label="关闭">
+            <svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 主体两栏工作区 -->
+    <div class="app-body">
+      <!-- 左侧导航栏 -->
+      <aside class="sidebar">
+        <nav class="nav-list" aria-label="主导航">
+          <button class="nav-item active" data-view="downloads">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path d="M12 4v11m0 0l-4-4m4 4l4-4M4 18.5h16" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>下载中心</span>
+            <span class="nav-badge" id="navActiveBadge" hidden>1</span>
+          </button>
+
+          <button class="nav-item" data-view="mirrors">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M3.8 12h16.4M12 3.5c2.6 2.5 4 5.4 4 8.5s-1.4 6-4 8.5c-2.6-2.5-4-5.4-4-8.5s1.4-6 4-8.5z" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+            <span>镜像节点</span>
+            <span class="nav-count" id="navMirrorCount">39</span>
+          </button>
+
+          <button class="nav-item" data-view="history">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path d="M4 12a8 8 0 1 0 2.3-5.6L4 8.5M4 4v4.5h4.5M12 8v4.5l3 1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>下载历史</span>
+            <span class="nav-count" id="navHistoryCount">2</span>
+          </button>
+
+          <button class="nav-item" data-view="settings">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.8"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+            <span>偏好设置</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="engine-status">
+            <div class="status-row">
+              <span class="status-dot" id="engineDot"></span>
+              <span class="status-label" id="engineStateLabel">引擎待机</span>
+            </div>
+            <div class="status-speed tabular" id="sidebarSpeed">0.00 MB/s</div>
+            <div class="status-avg tabular" id="sidebarAvgSpeed">平均 0.00 MB/s</div>
+          </div>
+          <div class="sidebar-credit">
+            <span>节点参考</span>
+            <a href="https://github.com/mihsian77/MirrorHub" target="_blank" rel="noopener">MirrorHub</a>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧内容工作区 -->
+      <main class="workspace">
+        <!-- 视图 1：下载中心 -->
+        <section class="view active" id="view-downloads">
+          <!-- 顶部链接输入区 -->
+          <div class="command-zone">
+            <div class="url-bar">
+              <span class="url-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                  <path d="M10 13a5 5 0 0 0 7.07 0l2.83-2.83a5 5 0 0 0-7.07-7.07L11.2 4.7M14 11a5 5 0 0 0-7.07 0L4.1 13.83a5 5 0 0 0 7.07 7.07l1.6-1.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>
+                </svg>
+              </span>
+              <input
+                type="text"
+                id="urlInput"
+                class="url-input"
+                placeholder="粘贴 GitHub 链接（仓库主页 / Release / 源码 ZIP / Raw / git clone）"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button class="btn-ghost btn-sm" id="btnPaste" title="从剪贴板粘贴">粘贴</button>
+              <button class="btn-primary" id="btnResolve">解析链接</button>
+            </div>
+
+            <div class="command-meta">
+              <div class="save-path-group">
+                <span class="meta-label">保存至</span>
+                <span class="path-text" id="saveDirDisplay">D:\Downloads\GitHub-Fast-Download</span>
+                <button class="link-btn" id="btnChooseDir">更改目录</button>
+                <button class="link-btn" id="btnOpenDir">打开文件夹</button>
+              </div>
+              <div class="sample-links" id="sampleLinks" hidden>
+                <span class="meta-label">快速测试</span>
+                <button class="link-btn" data-sample="https://github.com/whalegirl12/whale_girl">whale_girl(大安装包)</button>
+                <button class="link-btn" data-sample="https://github.com/shimu-huang666/github-fast-download">本项目仓库</button>
+                <button class="link-btn" data-sample="https://github.com/torvalds/linux">无Release纯源码库</button>
+                <button class="link-btn" data-sample="https://github.com/yt-dlp/yt-dlp/releases/download/2025.01.26/yt-dlp.exe">Release直链</button>
+                <button class="link-btn" data-sample="https://github.com/shimu-huang666/github-fast-download/blob/main/README.md">Blob单文件</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 仓库解析与下载方式选择面板 -->
+          <div class="panel resolve-panel" id="resolvePanel" hidden>
+            <div class="resolve-head">
+              <div class="resolve-title-group">
+                <h2 class="resolve-repo" id="resolveRepoName">whalegirl12/whale_girl</h2>
+                <p class="resolve-desc" id="resolveRepoDesc">鲸鲸 Whale Girl Windows 桌面端</p>
+              </div>
+              <div class="resolve-tags">
+                <span class="tag" id="resolveBranchTag">分支 main</span>
+                <span class="tag tag-accent" id="resolveReleaseTag">Release windows-v4.3.1</span>
+                <span class="tag tabular" id="resolveSizeTag">仓库 76.4 MB</span>
+              </div>
+            </div>
+
+            <div class="mode-grid" id="modeGrid" role="radiogroup" aria-label="下载方式">
+              <button class="mode-card selected" data-mode="release" role="radio" aria-checked="true">
+                <div class="mode-head">
+                  <span class="mode-name">最新 Release 安装包</span>
+                  <span class="mode-badge">多节点并发</span>
+                </div>
+                <div class="mode-sub tabular" id="modeReleaseSub">whale-girl-4.3.1-setup.exe (183.01 MB)</div>
+              </button>
+
+              <button class="mode-card" data-mode="zip" role="radio" aria-checked="false">
+                <div class="mode-head">
+                  <span class="mode-name">仓库源码 ZIP</span>
+                  <span class="mode-badge">最快流式</span>
+                </div>
+                <div class="mode-sub tabular" id="modeZipSub">whale_girl-main.zip (约 43.8 MB)</div>
+              </button>
+
+              <button class="mode-card" data-mode="clone" role="radio" aria-checked="false">
+                <div class="mode-head">
+                  <span class="mode-name">Git 浅克隆</span>
+                  <span class="mode-badge">--depth 1</span>
+                </div>
+                <div class="mode-sub">仅拉取最新提交并自动还原官方 origin</div>
+              </button>
+
+              <button class="mode-card" data-mode="clone-full" role="radio" aria-checked="false">
+                <div class="mode-head">
+                  <span class="mode-name">Git 完整克隆</span>
+                  <span class="mode-badge">全历史</span>
+                </div>
+                <div class="mode-sub">保留全部提交记录与分支引用</div>
+              </button>
+            </div>
+
+            <!-- 可选展开 Release 附件清单 -->
+            <div class="assets-drawer" id="assetsDrawer">
+              <button class="drawer-toggle" id="btnToggleAssets" aria-expanded="false">
+                <span id="assetsToggleLabel">查看该 Release 全部 3 个附件</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+                  <path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <div class="assets-list" id="assetsList" hidden></div>
+            </div>
+
+            <div class="resolve-footer">
+              <div class="resolve-hint" id="resolveHint">检测到官方 SHA256SUMS.txt，下载完成后将自动校验完整性</div>
+              <div class="resolve-btns">
+                <button class="btn-ghost" id="btnCloseResolve">收起</button>
+                <button class="btn-primary" id="btnStartDownload">开始极速下载</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 实时传输仪表台（核心视觉焦点） -->
+          <div class="panel transfer-bay" id="transferBay" hidden>
+            <div class="transfer-head">
+              <div class="transfer-file-info">
+                <div class="transfer-title-row">
+                  <h2 class="transfer-filename" id="tfFileName">whale-girl-4.3.1-setup.exe</h2>
+                  <span class="stage-pill" id="tfStagePill">多节点并发传输</span>
+                </div>
+                <div class="transfer-sub-row">
+                  <span class="tabular" id="tfTransferred">0.00 MB / 183.01 MB</span>
+                  <span class="tabular" id="tfElapsed">已用 0.0s</span>
+                  <span class="tabular" id="tfThreads">0 并发连接</span>
+                  <span class="tabular" id="tfEta">剩余 --</span>
+                </div>
+              </div>
+
+              <div class="transfer-right">
+                <div class="speed-metrics tabular">
+                  <div class="speed-metric">
+                    <span class="speed-metric-label">实时速率</span>
+                    <div class="speed-hero">
+                      <span class="speed-num" id="tfInstSpeed">0.00</span>
+                      <span class="speed-unit" id="tfInstUnit">MB/s</span>
+                    </div>
+                  </div>
+                  <div class="speed-divider"></div>
+                  <div class="speed-metric">
+                    <span class="speed-metric-label">平均速率（开始至今）</span>
+                    <div class="speed-hero speed-hero-avg">
+                      <span class="speed-num" id="tfAvgHeroSpeed">0.00</span>
+                      <span class="speed-unit" id="tfAvgHeroUnit">MB/s</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="transfer-controls" id="tfControls">
+                  <button class="btn-danger-ghost btn-sm" id="btnCancelTransfer">取消下载</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 主进度条 -->
+            <div class="progress-track">
+              <div class="progress-fill" id="tfProgressBar" style="width: 0%"></div>
+            </div>
+
+            <!-- 实时速率与累计平均速率波形图 -->
+            <div class="telemetry-block">
+              <div class="block-header">
+                <span class="block-title">速率趋势</span>
+                <div class="chart-legend">
+                  <span class="legend-item"><i class="line-sw line-sw-inst"></i>实时速率</span>
+                  <span class="legend-item"><i class="line-sw line-sw-avg"></i>平均速率（开始至今）</span>
+                  <span class="block-meta tabular" id="tfPeakLabel">峰值 0.00 MB/s</span>
+                </div>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="speedCanvas"></canvas>
+              </div>
+            </div>
+
+            <!-- 16 分块并发矩阵 -->
+            <div class="telemetry-block" id="chunkBlock">
+              <div class="block-header">
+                <span class="block-title" id="chunkMatrixTitle">分块并发矩阵 (16 × 12.0 MB)</span>
+                <div class="chunk-legend">
+                  <span class="legend-item"><i class="sw sw-pending"></i>待分配</span>
+                  <span class="legend-item"><i class="sw sw-active"></i>传输中</span>
+                  <span class="legend-item"><i class="sw sw-hedge"></i>对冲抢跑</span>
+                  <span class="legend-item"><i class="sw sw-done"></i>已落盘</span>
+                </div>
+              </div>
+              <div class="chunk-grid" id="chunkGrid"></div>
+            </div>
+
+            <!-- 节点带宽贡献分布 -->
+            <div class="telemetry-block" id="contribBlock">
+              <div class="block-header">
+                <span class="block-title">镜像节点带宽贡献</span>
+                <span class="block-meta" id="tfShaBanner"></span>
+              </div>
+              <div class="contrib-bar" id="contribBar"></div>
+              <div class="contrib-list" id="contribList"></div>
+            </div>
+          </div>
+
+          <!-- 初始空状态引导 -->
+          <div class="empty-workbench" id="emptyWorkbench">
+            <div class="empty-intro">
+              <h2>粘贴链接，立刻跑满下行带宽</h2>
+              <p>自动筛选高速镜像并启用 12 MB 大分块多节点聚合下载，告别直连 200 KB/s。</p>
+            </div>
+            <div class="capability-grid">
+              <div class="cap-item">
+                <div class="cap-title">仓库主页一键识别</div>
+                <div class="cap-desc">粘贴 <code>github.com/owner/repo</code> 自动提取最新 Release 安装包、源码 ZIP 与克隆选项。</div>
+              </div>
+              <div class="cap-item">
+                <div class="cap-title">大文件多节点聚合</div>
+                <div class="cap-desc">支持 HTTP Range 的 Release 附件自动启用多镜像并发与尾部对冲，不卡 99%。</div>
+              </div>
+              <div class="cap-item">
+                <div class="cap-title">自动完整性校验</div>
+                <div class="cap-desc">检测到 Release 内含 <code>SHA256SUMS.txt</code> 时，落盘后自动比对哈希值。</div>
+              </div>
+              <div class="cap-item">
+                <div class="cap-title">Git 克隆自动还原</div>
+                <div class="cap-desc">按真实带宽挑选最快克隆镜像，克隆结束后自动将 <code>origin</code> 切回 GitHub 官方地址。</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 视图 2：镜像节点 -->
+        <section class="view" id="view-mirrors">
+          <div class="view-header">
+            <div>
+              <h1>镜像节点池</h1>
+              <p class="view-sub">自动同步 MirrorHub 当日校验节点并本地缓存 6 小时，每次下载前按目标文件实时复测。</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn-ghost" id="btnRefreshMirrors">刷新节点池</button>
+              <button class="btn-primary" id="btnBenchMirrors">立即测速</button>
+            </div>
+          </div>
+
+          <div class="panel table-panel">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>节点地址</th>
+                  <th>支持能力</th>
+                  <th>延迟</th>
+                  <th>稳态测速</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="mirrorTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 视图 3：下载历史 -->
+        <section class="view" id="view-history">
+          <div class="view-header">
+            <div>
+              <h1>下载历史</h1>
+              <p class="view-sub">已完成的安装包、源码压缩包与克隆仓库记录。</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn-ghost" id="btnClearHistory">清空记录</button>
+            </div>
+          </div>
+
+          <div class="history-list" id="historyList"></div>
+        </section>
+
+        <!-- 视图 4：偏好设置 -->
+        <section class="view" id="view-settings">
+          <div class="view-header">
+            <div>
+              <h1>偏好设置</h1>
+              <p class="view-sub">配置默认保存路径、并发策略与传输校验行为。</p>
+            </div>
+          </div>
+
+          <div class="panel settings-panel">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">默认保存目录</div>
+                <div class="setting-desc" id="settingDirDesc">D:\Downloads\GitHub-Fast-Download</div>
+              </div>
+              <button class="btn-ghost" id="btnSettingChooseDir">选择目录</button>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">并发策略</div>
+                <div class="setting-desc">大文件按节点速度梯度自动分配大分块并发连接</div>
+              </div>
+              <select class="select-input" id="selectConcurrency">
+                <option value="auto" selected>智能自适应（推荐，4–10 连接）</option>
+                <option value="turbo">激进满速（最多 16 连接）</option>
+                <option value="gentle">温和省流（最多 4 连接）</option>
+              </select>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">自动 SHA256 校验</div>
+                <div class="setting-desc">当 Release 包含校验清单文件时自动校验落盘文件</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="chkAutoSha" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">剪贴板链接检测</div>
+                <div class="setting-desc">切回窗口时若剪贴板包含新的 GitHub 链接则自动提示填入</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="chkClipboard" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">克隆后还原官方 origin</div>
+                <div class="setting-desc">防止后续 git push 或私有操作误走公共镜像</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="chkRestoreOrigin" checked />
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-name">安全说明与开源协议</div>
+                <div class="setting-desc">公共加速镜像仅用于公开仓库下载，严禁用于私有仓库或含 Token 的链接。本项目基于 MIT 协议开源。</div>
+              </div>
+              <span class="tag">MIT License</span>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
