@@ -20,7 +20,8 @@ internal static class Program
         if (args.Length == 0)
         {
             ApplicationConfiguration.Initialize();
-            Application.Run(new DesktopWindow());
+            using var icon = new Icon(typeof(Program), "app.ico");
+            Application.Run(new DesktopWindow { Icon = icon });
             return 0;
         }
 

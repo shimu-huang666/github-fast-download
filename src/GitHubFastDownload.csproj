@@ -5,6 +5,7 @@
     <TargetFramework>net11.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>GitHub-Fast-Download</AssemblyName>
     <RootNamespace>GitHubFastDownload</RootNamespace>
     <Version>1.1.0</Version>
@@ -27,6 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="app.ico" />
     <EmbeddedResource Include="ui\index.html" LogicalName="ui/index.html" />
     <EmbeddedResource Include="ui\styles.css" LogicalName="ui/styles.css" />
     <EmbeddedResource Include="ui\app.js" LogicalName="ui/app.js" />
